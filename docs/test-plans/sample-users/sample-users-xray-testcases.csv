@@ -1,0 +1,7 @@
+Issue ID,Test Type,Summary,Test Case (Description),Category,Priority,Data,Action,Expected Result,Automatable,Jira Link,Teams,Automated,Shareable with Partner/Customer
+1,Manual,[USR-RESP-004]: Created post can be read back,Verify a post created via POST /posts is persisted and returned by GET /posts/{id},E2E,10004,"title=persist me
+body=x
+userId=1","Preconditions: a backend that persists writes (not the public sample host).
+1. POST /posts with the data above; note the returned id.
+2. GET /posts/{id} with that id.","Step 1 returns 201 with an id.
+Step 2 returns 200 with the same title, body and userId.",No,PROJ-102,API-QE,Not Applicable,Yes

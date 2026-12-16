@@ -1,0 +1,134 @@
+plugins {
+    id 'java'
+}
+
+group = 'org.example'
+version = '1.0-SNAPSHOT'
+
+java {
+    // Portable JDK selection: Gradle locates (or auto-provisions) a JDK 17 for compilation
+    // and for the test JVM. Never set org.gradle.java.home in a committed gradle.properties.
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+def aspectJVersion = "1.9.22.1"
+def allureVersion  = "2.29.0"
+
+configurations {
+    agent {
+        canBeResolved = true
+        canBeConsumed = true
+    }
+    cucumberRuntime {
+        extendsFrom testRuntimeClasspath
+    }
+}
+
+dependencies {
+    implementation 'io.cucumber:cucumber-java:7.17.0'
+    implementation 'io.cucumber:cucumber-testng:7.17.0'
+    implementation 'io.cucumber:cucumber-core:7.17.0'
+    implementation 'io.cucumber:cucumber-picocontainer:7.17.0'
+    implementation 'io.rest-assured:rest-assured:5.3.0'
+    implementation 'io.rest-assured:json-path:5.3.0'
+    implementation 'io.rest-assured:json-schema-validator:5.3.0'
+    implementation 'org.testng:testng:7.10.1'
+    implementation 'ch.qos.reload4j:reload4j:1.2.26'
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.17.0'
+    implementation 'org.yaml:snakeyaml:2.0'
+    implementation 'com.googlecode.json-simple:json-simple:1.1.1'
+
+    // Allure — all modules pinned to the same version via the BOM.
+    // Mixing versions causes NoSuchMethodError: AttachmentsAspects.aspectOf()
+    implementation platform("io.qameta.allure:allure-bom:$allureVersion")
+    implementation 'io.qameta.allure:allure-testng'
+    implementation 'io.qameta.allure:allure-cucumber7-jvm'
+    implementation 'io.qameta.allure:allure-rest-assured'
+
+    agent "org.aspectj:aspectjweaver:$aspectJVersion"
+}
+
+task cleanOldResults {
+    doFirst {
+        delete 'target/results', 'target/allure-report', 'target/api-report'
+    }
+}
+
+task createEnvironmentFile {
+    doLast {
+        def envFile = file("target/results/environment.properties")
+        envFile.parentFile.mkdirs()
+        envFile.text = """automation_name = agentic_api_automation
+environment = ${System.getenv('environment') ?: 'staging'}
+java = 17
+"""
+    }
+}
+
+test {
+    dependsOn cleanOldResults
+    useTestNG()
+    jvmArgs = ["-javaagent:${configurations.agent.singleFile}"]
+    scanForTestClasses = false
+}
+
+/**
+ * Main entry point:
+ *   environment=staging CUCUMBER_TAGS='@sample_users' ./gradlew apiRun
+ * Optional: threads=N for parallel scenarios.
+ */
+task apiRun {
+    dependsOn assemble, testClasses, cleanOldResults, createEnvironmentFile
+    // Run the test JVM on the JDK 17 toolchain rather than whatever JDK launched Gradle.
+    def launcher17 = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+    doLast {
+        javaexec {
+            executable = launcher17.get().executablePath.asFile.absolutePath
+            mainClass = "io.cucumber.core.cli.Main"
+            classpath = configurations.cucumberRuntime + sourceSets.main.output + sourceSets.test.output
+            jvmArgs = ["-javaagent:${configurations.agent.singleFile}"]
+            def cucumberTags = System.getenv('CUCUMBER_TAGS') ?: '@sample_users'
+            def threads = System.getenv('threads') ?: '1'
+            args = [
+                    '--plugin', 'utils.MyTestListener',
+                    '--plugin', 'io.qameta.allure.cucumber7jvm.AllureCucumber7Jvm',
+                    '--plugin', 'pretty',
+                    '--glue', 'hooks',
+                    '--glue', 'api_stack/hooks',
+                    '--glue', 'api_stack/step_definitions',
+                    '--tags', cucumberTags,
+                    '--threads', threads,
+                    'src/test/resources/api_stack/features'
+            ]
+        }
+    }
+}
+
+task generateApiReport {
+    doLast {
+        // Best-effort: the HTML report needs the allure CLI. If it is missing (e.g. on CI),
+        // raw results stay in target/results and the build does not fail.
+        def allureOnPath = exec {
+            commandLine 'sh', '-c', 'command -v allure >/dev/null 2>&1'
+            ignoreExitValue = true
+        }.exitValue == 0
+        if (!allureOnPath) {
+            println "Allure CLI not found on PATH — skipping HTML report. Raw results are in target/results."
+            return
+        }
+        exec {
+            commandLine 'allure', 'generate', '--single-file', 'target/results', '--clean', '-o', 'target/api-report'
+            ignoreExitValue = true
+        }
+    }
+}
+
+apiRun.finalizedBy(generateApiReport)

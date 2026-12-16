@@ -1,0 +1,224 @@
+name: Run API tests (reusable PR gate)
+
+# Reusable workflow. A service repo calls it from its own pull-request workflow so the PR
+# cannot merge until the API suite for that service passes. Example caller:
+# docs/ci/service-repo-pr-gate.yml
+#
+#   jobs:
+#     api-tests:
+#       uses: <owner>/agentic_api_automation/.github/workflows/run-api-tests.yml@main
+#       with:
+#         service_tags: '@sample_users'
+#         environment: ci
+#       secrets:
+#         SAMPLE_API_TOKEN: ${{ secrets.SAMPLE_API_TOKEN }}
+#
+# Then make the job a required status check in the service repo's branch protection
+# ("api-tests / API tests (...)"), which is what turns the run into a gate.
+#
+# Checkout of the test repo:
+#   - Test repo public, or the same repo  → nothing to configure (default GITHUB_TOKEN).
+#   - Test repo private, caller elsewhere → pass `app_id` + secret `TEST_REPO_APP_PRIVATE_KEY`
+#     for a GitHub App installed on the test repo with Contents: read. A short-lived token
+#     is minted per run; no personal access tokens.
+
+on:
+  workflow_call:
+    inputs:
+      service_tags:
+        description: "Cucumber tag expression selecting the service's tests, e.g. '@sample_users'"
+        required: true
+        type: string
+      environment:
+        description: "Target environment: ci or staging"
+        required: false
+        type: string
+        default: ci
+      exclude_unready:
+        description: "Append 'and not @wip and not @not-automated' so unfinished tests never block a PR"
+        required: false
+        type: boolean
+        default: true
+      threads:
+        description: "Parallel scenarios"
+        required: false
+        type: string
+        default: "1"
+      test_repo:
+        description: "owner/name of the test repo (default: <caller owner>/agentic_api_automation)"
+        required: false
+        type: string
+        default: ""
+      test_ref:
+        description: "Branch, tag or SHA of the test repo to run"
+        required: false
+        type: string
+        default: main
+      app_id:
+        description: "GitHub App ID for checking out a PRIVATE test repo (non-sensitive). Leave blank otherwise."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      TEST_REPO_APP_PRIVATE_KEY:
+        description: "Private key of the checkout GitHub App (only with app_id)"
+        required: false
+      SAMPLE_API_TOKEN:
+        description: "Optional bearer token for the API under test"
+        required: false
+    outputs:
+      result:
+        description: "success or failure"
+        value: ${{ jobs.api-tests.outputs.result }}
+
+permissions:
+  contents: read
+
+jobs:
+  api-tests:
+    name: API tests (${{ inputs.service_tags }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      result: ${{ steps.outcome.outputs.result }}
+
+    steps:
+      - name: Validate inputs
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          SERVICE_TAGS: ${{ inputs.service_tags }}
+        run: |
+          case "$ENVIRONMENT" in ci|staging) ;; *) echo "::error::environment must be ci or staging, got '$ENVIRONMENT'"; exit 1;; esac
+          if [ -z "${SERVICE_TAGS// }" ]; then echo "::error::service_tags must not be empty"; exit 1; fi
+
+      - name: Resolve test repo and tag expression
+        id: resolve
+        env:
+          TEST_REPO_INPUT: ${{ inputs.test_repo }}
+          OWNER: ${{ github.repository_owner }}
+          SERVICE_TAGS: ${{ inputs.service_tags }}
+          EXCLUDE: ${{ inputs.exclude_unready }}
+        run: |
+          repo="${TEST_REPO_INPUT:-$OWNER/agentic_api_automation}"
+          if [ "$EXCLUDE" = "true" ]; then
+            tags="($SERVICE_TAGS) and not @wip and not @not-automated"
+          else
+            tags="$SERVICE_TAGS"
+          fi
+          {
+            echo "repo=$repo"
+            echo "repo_name=${repo#*/}"
+            echo "repo_owner=${repo%%/*}"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Mint checkout token (private test repo only)
+        id: app-token
+        if: inputs.app_id != ''
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ inputs.app_id }}
+          private-key: ${{ secrets.TEST_REPO_APP_PRIVATE_KEY }}
+          owner: ${{ steps.resolve.outputs.repo_owner }}
+          repositories: ${{ steps.resolve.outputs.repo_name }}
+          permission-contents: read
+
+      - name: Check out test repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.resolve.outputs.repo }}
+          ref: ${{ inputs.test_ref }}
+          token: ${{ steps.app-token.outputs.token || github.token }}
+          persist-credentials: false   # no later step needs git auth; keep the token off disk
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Allure CLI (best-effort)
+        continue-on-error: true
+        run: |
+          npm install -g allure-commandline@2.29.0 >/dev/null 2>&1 \
+            && echo "Allure CLI installed — HTML report will be generated." \
+            || echo "::warning::Allure CLI install failed — raw results only."
+
+      - name: Run API tests
+        id: run
+        env:
+          environment: ${{ inputs.environment }}
+          CUCUMBER_TAGS: ${{ steps.resolve.outputs.tags }}
+          threads: ${{ inputs.threads }}
+          SAMPLE_API_TOKEN: ${{ secrets.SAMPLE_API_TOKEN }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew apiRun --no-daemon
+
+      - name: Record outcome
+        id: outcome
+        if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.run.outcome }}
+        run: |
+          if [ "$RUN_OUTCOME" = "success" ]; then echo "result=success"; else echo "result=failure"; fi >> "$GITHUB_OUTPUT"
+
+      - name: Upload HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-report-html-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/api-report/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload raw Allure results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/results/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Job summary
+        if: always()
+        # Inputs reach the script via env, never ${{ }} inside run:, so a crafted tag
+        # expression cannot execute as shell.
+        env:
+          RESULT: ${{ steps.outcome.outputs.result }}
+          SUMMARY_ENV: ${{ inputs.environment }}
+          SUMMARY_TAGS: ${{ steps.resolve.outputs.tags }}
+          SUMMARY_REPO: ${{ steps.resolve.outputs.repo }}
+          SUMMARY_REF: ${{ inputs.test_ref }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          [ "$RESULT" = "success" ] && STATUS="✅ PASSED" || STATUS="❌ FAILED"
+          {
+            echo "## API test gate"
+            echo ""
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| **Status** | $STATUS |"
+            echo "| **Environment** | \`$SUMMARY_ENV\` |"
+            echo "| **Tags** | \`$SUMMARY_TAGS\` |"
+            echo "| **Tests from** | \`$SUMMARY_REPO@$SUMMARY_REF\` |"
+            echo ""
+            if ls target/results/*-result.json >/dev/null 2>&1; then
+              # Top-level .status is the scenario's status (step statuses are nested).
+              passed=$(jq -r '.status' target/results/*-result.json | grep -c '^passed$' || true)
+              failed=$(jq -r '.status' target/results/*-result.json | grep -cE '^(failed|broken)$' || true)
+              skipped=$(jq -r '.status' target/results/*-result.json | grep -c '^skipped$' || true)
+              echo "**Scenarios:** $passed passed · $failed failed · $skipped skipped"
+              echo ""
+              if [ "$failed" != "0" ]; then
+                echo "**Failed scenarios:**"
+                jq -r 'select(.status=="failed" or .status=="broken") | "- " + .name' target/results/*-result.json
+                echo ""
+              fi
+            fi
+            echo "Full report: download **api-report-html-$RUN_ID** from the artifacts above and open \`index.html\`."
+          } >> "$GITHUB_STEP_SUMMARY"
