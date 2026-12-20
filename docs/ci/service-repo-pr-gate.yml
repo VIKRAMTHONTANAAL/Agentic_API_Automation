@@ -1,0 +1,59 @@
+# Copy into a SERVICE repo as .github/workflows/api-test-gate.yml
+#
+# Runs the service's API tests from agentic_api_automation on every PR, then:
+#   Settings → Branches → branch protection for main → Require status checks →
+#   add "api-tests / API tests (@sample_users)" so a failing suite blocks the merge.
+
+name: API test gate
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A new push to the same PR cancels the older, now-irrelevant run.
+concurrency:
+  group: api-test-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Optional: deploy the PR build to the ci environment first, then gate on the tests.
+  # deploy:
+  #   uses: ./.github/workflows/deploy.yml
+  #   with: { environment: ci }
+
+  api-tests:
+    # needs: deploy
+    uses: <owner>/agentic_api_automation/.github/workflows/run-api-tests.yml@main
+    with:
+      service_tags: "@sample_users"      # this service's tag in the test repo
+      environment: ci                    # ci | staging
+      # exclude_unready: true            # default — @wip / @not-automated never block a PR
+      # threads: "4"
+      # test_ref: main                   # pin a tag/SHA for reproducible gates
+      # app_id: ${{ vars.TEST_REPO_APP_ID }}   # only if the test repo is private
+    secrets:
+      SAMPLE_API_TOKEN: ${{ secrets.SAMPLE_API_TOKEN }}
+      # TEST_REPO_APP_PRIVATE_KEY: ${{ secrets.TEST_REPO_APP_PRIVATE_KEY }}   # only with app_id
+
+  # Optional: comment the result on the PR.
+  report:
+    needs: api-tests
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment result on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.api-tests.outputs.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          [ "$RESULT" = "success" ] && icon="✅" || icon="❌"
+          gh pr comment "$PR" --repo "$REPO" --body "$icon API test gate: **${RESULT:-failure}** — [run details]($RUN_URL)"

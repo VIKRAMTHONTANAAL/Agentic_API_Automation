@@ -1,0 +1,16 @@
+{
+  "create_post": {
+    "title": "{{title}}",
+    "body": "{{body}}",
+    "userId": "{{userId}}"
+  },
+  "update_post": {
+    "id": "{{id}}",
+    "title": "{{title}}",
+    "body": "{{body}}",
+    "userId": "{{userId}}"
+  },
+  "patch_post_title": {
+    "title": "{{title}}"
+  }
+}

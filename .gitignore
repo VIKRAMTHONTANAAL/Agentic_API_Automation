@@ -1,0 +1,31 @@
+# Build output
+target/
+build/
+out/
+bin/
+.gradle/
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# Reports
+allure-results/
+allure-report/
+ajcore.*.txt
+*.log
+TEST*.xml
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local secrets and machine config — never commit
+.env
+.env.local
+local.properties
+gradle.properties
+*.pem
+.claude/settings.local.json

@@ -1,0 +1,63 @@
+# Environment config. Add every new host/endpoint to BOTH staging: and ci: — a missing ci: entry
+# silently breaks CI runs. Secret values stay BLANK here; real values come from env vars.
+environments:
+  staging:
+    host:
+      jsonplaceholder: https://jsonplaceholder.typicode.com
+    endpoints:
+      users:
+        base_namespace: ""
+        apis:
+          - methodName: get_users
+            url: /users
+            methodType: GET
+          - methodName: get_user_by_id
+            url: /users/{id}
+            methodType: GET
+          - methodName: get_posts_by_user
+            url: /posts?userId={id}
+            methodType: GET
+          - methodName: create_post
+            url: /posts
+            methodType: POST
+          - methodName: update_post
+            url: /posts/{id}
+            methodType: PUT
+          - methodName: patch_post
+            url: /posts/{id}
+            methodType: PATCH
+          - methodName: delete_post
+            url: /posts/{id}
+            methodType: DELETE
+    secrets:
+      sample_api_token: ""
+  ci:
+    host:
+      jsonplaceholder: https://jsonplaceholder.typicode.com
+    endpoints:
+      users:
+        base_namespace: ""
+        apis:
+          - methodName: get_users
+            url: /users
+            methodType: GET
+          - methodName: get_user_by_id
+            url: /users/{id}
+            methodType: GET
+          - methodName: get_posts_by_user
+            url: /posts?userId={id}
+            methodType: GET
+          - methodName: create_post
+            url: /posts
+            methodType: POST
+          - methodName: update_post
+            url: /posts/{id}
+            methodType: PUT
+          - methodName: patch_post
+            url: /posts/{id}
+            methodType: PATCH
+          - methodName: delete_post
+            url: /posts/{id}
+            methodType: DELETE
+    secrets:
+      sample_api_token: ""

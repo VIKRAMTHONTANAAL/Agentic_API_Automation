@@ -1,0 +1,57 @@
+name: Nightly API tests
+
+on:
+  schedule:
+    - cron: "0 2 * * 1-5"   # 02:00 UTC, weekdays
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment (staging | ci)"
+        required: true
+        default: staging
+        type: choice
+        options: [staging, ci]
+      cucumber_tags:
+        description: "Cucumber tag expression (blank = nightly default)"
+        required: false
+        default: ""
+
+jobs:
+  api-tests:
+    runs-on: ubuntu-latest
+    env:
+      environment: ${{ inputs.environment || 'staging' }}
+      SAMPLE_API_TOKEN: ${{ secrets.SAMPLE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve Cucumber tags
+        id: tags
+        run: |
+          # BASE = every service's nightly-ready tag. Add a new service's ready tag here.
+          BASE="@regression or @sample_ready"
+          DEFAULT="(${BASE}) and not @wip and not @not-automated"
+          echo "expr=${{ inputs.cucumber_tags || '' }}" >> "$GITHUB_OUTPUT"
+          if [ -z "${{ inputs.cucumber_tags }}" ]; then
+            echo "expr=${DEFAULT}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run API tests
+        env:
+          CUCUMBER_TAGS: ${{ steps.tags.outputs.expr }}
+        run: ./gradlew apiRun --no-daemon
+
+      - name: Upload Allure results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-allure-results-${{ github.run_id }}
+          path: target/results
+          retention-days: 14

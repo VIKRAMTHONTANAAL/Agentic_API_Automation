@@ -1,0 +1,25 @@
+name: PR self-test
+
+# Dogfoods the reusable gate: every PR to this repo runs the sample suite through
+# run-api-tests.yml exactly as a service repo would.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pr-self-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  api-tests:
+    uses: ./.github/workflows/run-api-tests.yml
+    with:
+      service_tags: "@sample_users"
+      environment: ci
+      test_repo: ${{ github.repository }}
+      test_ref: ${{ github.event.pull_request.head.sha || github.sha }}   # exact PR commit, works for forks too
